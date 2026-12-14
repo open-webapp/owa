@@ -21,7 +21,7 @@ describe('CalendarPane with 0.1.0-style controller', () => {
   it('unions successful non-emitting manual loads without counting new manual-only identities; retains pre-request candidates across RSVP changes', async () => {
     const event = (id: string, day: string) => makeEvent({ id, summary: id, calendarId: 'primary', start: { dateTime: `${day}T10:00:00Z` }, end: { dateTime: `${day}T11:00:00Z` } });
     let events = [...Array.from({ length: 99 }, (_, i) => event(`base-${i}`, '2026-06-02')),
-      event('original-on-manual-date', '2026-07-10'), event('later-candidate', '2026-08-15')];
+      event('original-on-manual-date', '2026-07-02'), event('later-candidate', '2026-08-15')];
     const controller = createFakeController({ sources: [SOURCE] });
     controller.getEvents = () => events;
     controller.loadDay = vi.fn(async () => { events = [...events, event('manual-only', '2026-07-05')]; });
@@ -43,7 +43,8 @@ describe('CalendarPane with 0.1.0-style controller', () => {
 
   it('ignores a stale load completion after replacing a non-emitting legacy controller', async () => {
     let resolve!: () => void;
-    const old = createFakeController({ sources: [SOURCE], loadDay: () => new Promise<void>((r) => { resolve = r; }) });
+    const events = Array.from({ length: 100 }, (_, i) => makeEvent({ id: `base-${i}`, start: { dateTime: '2026-06-02T10:00:00Z' }, end: { dateTime: '2026-06-02T11:00:00Z' } }));
+    const old = createFakeController({ sources: [SOURCE], events, loadDay: () => new Promise<void>((r) => { resolve = r; }) });
     old.subscribe = () => () => {};
     const props = { sources: [SOURCE], controller: old, selectedRsvpStatuses: new Set<'accepted'>(['accepted']), onRsvpStatusesChange: vi.fn() };
     const view = render(<CalendarPane {...props} />);
@@ -59,6 +60,7 @@ describe('CalendarPane with 0.1.0-style controller', () => {
   it('keeps pre-request candidates on a manually requested date and unions overlapping multi-day additions', async () => {
     const event = (id: string, start: string, end: string) => makeEvent({ id, summary: id, calendarId: 'primary', start: { dateTime: start }, end: { dateTime: end } });
     let events = [...Array.from({ length: 99 }, (_, i) => event(`base-${i}`, '2026-06-02T10:00:00Z', '2026-06-02T11:00:00Z')),
+      ...Array.from({ length: 100 }, (_, i) => ({ ...event(`tentative-${i}`, '2026-06-02T10:00:00Z', '2026-06-02T11:00:00Z'), selfResponseStatus: 'tentative' as const })),
       event('pre-request', '2026-07-05T10:00:00Z', '2026-07-05T11:00:00Z'),
       event('later', '2026-08-15T10:00:00Z', '2026-08-15T11:00:00Z')];
     const controller = createFakeController({ sources: [SOURCE] });

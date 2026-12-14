@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { commands, page, userEvent } from '@vitest/browser/context';
 import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -22,7 +22,9 @@ function mount(node: React.ReactNode) {
   root = createRoot(host);
   act(() => root.render(node));
 }
-afterEach(() => { act(() => root?.unmount()); host?.remove(); });
+// Keep September defaults and October palette fixtures inside the retained range.
+beforeEach(() => { vi.setSystemTime(new Date(2026, 9, 24, 18)); });
+afterEach(() => { act(() => root?.unmount()); host?.remove(); vi.useRealTimers(); });
 function el(selector: string): HTMLElement {
   const value = host.querySelector<HTMLElement>(selector);
   if (!value) throw new Error(`Missing ${selector}`);
@@ -578,7 +580,9 @@ for (const width of [360, 1000]) {
       const dark = theme === 'dark' || ((theme === undefined || theme === 'system') && os === 'dark');
       rsvpPalette(dark);
       expect(el('.calendar-pane-footer').getBoundingClientRect().height).toBe(64);
-      await expect.poll(() => getComputedStyle(el('.calendar-day-header')).top).toBe(`${barHeight}px`);
+      expect(el('.calendar-weekstrip').getBoundingClientRect().height).toBe(115);
+      style('.calendar-weekstrip', { position: 'sticky', top: `${barHeight}px` });
+      await expect.poll(() => getComputedStyle(el('.calendar-day-header')).top).toBe(`${barHeight + 115}px`);
       style('.calendar-day-events', { gap: '8px', padding: '12px' });
       for (const selector of ['.calendar-event-row', '.calendar-event-allday']) {
         style(selector, { padding: '10px', gap: '6px', 'border-width': '1px', 'border-radius': '12px' });
@@ -622,7 +626,8 @@ for (const width of [360, 1000]) {
     host.style.width = '180px';
     const wrappedHeight = el('.calendar-rsvp-chips').getBoundingClientRect().height;
     expect(wrappedHeight).toBeGreaterThan(64);
-    await expect.poll(() => getComputedStyle(el('.calendar-day-header')).top).toBe(`${wrappedHeight}px`);
+    expect(el('.calendar-weekstrip').getBoundingClientRect().height).toBe(115);
+    await expect.poll(() => getComputedStyle(el('.calendar-day-header')).top).toBe(`${wrappedHeight + 115}px`);
     await act(() => page.viewport(1000, 900));
   });
 }

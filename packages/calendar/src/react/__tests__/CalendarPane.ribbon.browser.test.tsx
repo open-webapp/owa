@@ -33,6 +33,7 @@ const q = (s: string) => host.querySelector<HTMLElement>(s)!;
 const center = (e: Element) => { const r = e.getBoundingClientRect(); return (r.top + r.bottom) / 2; };
 
 const headers = () => q('.calendar-pane-scroll > .calendar-rsvp-chips, .calendar-rsvp-chips').getBoundingClientRect().height
+  + q('.calendar-weekstrip').getBoundingClientRect().height
   + q('.calendar-day-header').getBoundingClientRect().height;
 
 // The visible slice of the ribbon: below the sticky headers, inside the scroll area.

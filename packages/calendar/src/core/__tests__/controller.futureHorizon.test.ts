@@ -205,7 +205,9 @@ describe('persisted year candidate coverage', () => {
     const pending = new Promise<void>((resolve) => { release = resolve; });
     let requested = false;
     globalThis.fetch = async (...args) => {
-      if (new URL(String(args[0])).searchParams.has('timeMin')) { requested = true; await pending; }
+      const input = args[0];
+      const url = input instanceof Request ? input.url : input;
+      if (new URL(url).searchParams.has('timeMin')) { requested = true; await pending; }
       return fetch(...args);
     };
     const c = h.make();

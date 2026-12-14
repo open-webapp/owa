@@ -17,6 +17,7 @@ afterEach(() => { act(() => root?.unmount()); host?.remove(); vi.useRealTimers()
 const frame = () => new Promise<void>(r => requestAnimationFrame(() => requestAnimationFrame(() => r())));
 
 async function open(theme: 'light' | 'dark', description: string, opts: { footer?: boolean; footerVar?: string; invitees?: number; rsvp?: boolean; pending?: boolean } = {}) {
+  vi.setSystemTime(new Date(2026, 9, 27, 12));
   const withFooter = opts.footer !== false;
   await commands.containmentViewport(1600, 1100);
   await page.viewport(1448, 900);

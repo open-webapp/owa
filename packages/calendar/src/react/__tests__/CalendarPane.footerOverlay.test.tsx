@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { CalendarPane } from '../CalendarPane.js';
 import { makeEvent, baseProps } from './helpers.js';
@@ -7,6 +7,8 @@ const cals = [{ id: 'c0', summary: 'Cal', primary: true }];
 const ev = makeEvent({ id: 'a', calendarId: 'c0', summary: 'Alpha' });
 
 describe('overlay vs footer', () => {
+  beforeEach(() => { vi.setSystemTime(new Date('2026-09-27T12:00:00Z')); });
+  afterEach(() => { vi.useRealTimers(); });
   it('pane has footer modifier class only when footer is rendered', () => {
     const { container, unmount } = render(<CalendarPane {...baseProps({ events: [ev], calendars: cals, selectedCalendarIds: ['c0'] })} />);
     expect(container.querySelector('.calendar-pane')).toHaveClass('calendar-pane--has-footer');

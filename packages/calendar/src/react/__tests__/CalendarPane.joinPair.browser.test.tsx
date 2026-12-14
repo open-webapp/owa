@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { commands, userEvent } from '@vitest/browser/context';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -9,7 +9,8 @@ import '../styles.css';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
 let host: HTMLDivElement;
-afterEach(() => { act(() => root?.unmount()); host?.remove(); });
+beforeEach(() => { vi.setSystemTime(new Date('2026-09-27T12:00:00Z')); });
+afterEach(() => { act(() => root?.unmount()); host?.remove(); vi.useRealTimers(); });
 
 const statuses = ['accepted', 'tentative', 'needsAction', 'declined'] as const;
 for (const theme of ['light', 'dark', 'system'] as const) {
