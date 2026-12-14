@@ -6,6 +6,9 @@ interface WeekStripProps {
   eventDays: ReadonlySet<string>;
   loading: boolean;
   loadingDay?: string | null;
+  /** Inclusive local dates intersecting the pane's automatic display interval. */
+  displayStartDateKey?: string;
+  displayEndDateKey?: string;
   onSelect: (dateKey: string) => void;
 }
 
@@ -13,7 +16,7 @@ function dateKey(date: Date): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
 
-export function WeekStrip({ today, selected, eventDays, loading, loadingDay, onSelect }: WeekStripProps) {
+export function WeekStrip({ today, selected, eventDays, loading, loadingDay, displayStartDateKey, displayEndDateKey, onSelect }: WeekStripProps) {
   const [expanded, setExpanded] = useState(false);
   const [window, setWindow] = useState({ first: 0, count: 12 });
   const [topWeek, setTopWeek] = useState(0);
@@ -25,8 +28,8 @@ export function WeekStrip({ today, selected, eventDays, loading, loadingDay, onS
   const suppressClick = useRef(false);
   const start = new Date(today.getFullYear(), today.getMonth(), today.getDate());
   start.setDate(start.getDate() - start.getDay());
-  const min = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 30);
-  const max = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 30);
+  const min = displayStartDateKey ?? dateKey(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 30));
+  const max = displayEndDateKey ?? dateKey(new Date(today.getFullYear(), today.getMonth(), today.getDate() + 30));
   const todayKey = dateKey(today);
   const wednesday = new Date(start.getFullYear(), start.getMonth(), start.getDate() + topWeek * 7 + 3);
   const monthLabel = wednesday.toLocaleDateString('en-US', {
@@ -105,7 +108,7 @@ export function WeekStrip({ today, selected, eventDays, loading, loadingDay, onS
           {Array.from({ length: 7 }, (_, index) => {
             const date = new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() + index);
             const key = dateKey(date);
-            const outsideWindow = (date < min || date > max) && !eventDays.has(key);
+            const outsideWindow = (key < min || key > max) && !eventDays.has(key);
             const isLoading = key === loadingDay;
             const isToday = key === todayKey;
             const isSelected = key === selected;

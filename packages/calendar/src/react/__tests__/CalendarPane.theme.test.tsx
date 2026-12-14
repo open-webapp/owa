@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { CalendarPane, type CalendarPaneProps } from '../../index.js';
 import { createFakeController, makeEvent, SOURCE, type RsvpSelection } from './helpers.js';
@@ -15,6 +15,12 @@ const calendars = [
 type Theme = CalendarPaneProps['theme'];
 
 describe('CalendarPane theme prop', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-09-27T12:00:00Z'));
+  });
+  afterEach(() => vi.useRealTimers());
+
   it('retains complete independent palettes and identical explicit/system dark restyle tokens', () => {
     const css = readFileSync(resolve(__dirname, '../styles.css'), 'utf8');
     const palettes = rootPalettes(css);
@@ -74,7 +80,7 @@ describe('CalendarPane theme prop', () => {
         } else if (error) {
           expect(screen.getByRole('alert')).toHaveTextContent("Couldn't load calendar events. Try again shortly.");
         } else {
-          expect(screen.getByText(state === 'loading' ? 'Loading calendar…' : 'No matching events in the next 30 days',
+          expect(screen.getByText(state === 'loading' ? 'Loading calendar…' : 'No matching events in the displayed date range',
             { exact: true })).toBeVisible();
         }
         expect(props.onRsvpStatusesChange).not.toHaveBeenCalled();

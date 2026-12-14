@@ -466,7 +466,7 @@ for (const os of ['light', 'dark'] as const) for (const state of ['disconnected'
     const copy = {
       disconnected: 'Not connected to Google Calendar.', reauth: 'Calendar connection needs reauthorization.',
       'uncached-error': "Couldn't load calendar events. Try again shortly.", 'cached-error': 'Cached appointment',
-      loading: 'Loading calendar…', empty: 'No matching events in the next 30 days',
+      loading: 'Loading calendar…', empty: 'No matching events in the displayed date range',
     }[state];
     for (const theme of [undefined, 'system', 'dark', 'light', undefined] as const) {
       act(() => root.render(<CalendarPane {...props} theme={theme} />));

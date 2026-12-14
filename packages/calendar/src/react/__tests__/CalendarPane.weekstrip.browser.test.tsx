@@ -25,7 +25,10 @@ for (const theme of ['light', 'dark'] as const) {
     const props = baseProps({ onClose: vi.fn(), events: [makeEvent({
       start: { dateTime: new Date(2026, 10, 18, 11).toISOString() },
       end: { dateTime: new Date(2026, 10, 18, 13).toISOString() },
-    })] });
+    }), ...Array.from({ length: 99 }, (_, i) => makeEvent({ id: `baseline-${i}`, summary: `Baseline ${i}`,
+      start: { dateTime: new Date(2026, 10, 19, 10).toISOString() },
+      end: { dateTime: new Date(2026, 10, 19, 11).toISOString() },
+    }))] });
     host = document.createElement('div');
     host.style.cssText = 'width:360px;height:700px';
     document.body.append(host);

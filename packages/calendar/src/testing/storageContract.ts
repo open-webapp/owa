@@ -90,6 +90,21 @@ export function runStorageAdapterContract(factory: () => StorageContractHarness 
       expect(await storage.get('s2')).toEqual(row(['b'], { c: '2' }, []));
     });
 
+    it('round-trips optional year coverage inside encrypted syncState', async () => {
+      const { storage, crypto } = await factory();
+      const sync = { tokens: { cal: 'tok' }, fullWindowByCalendar: {
+        cal: { version: 1, start: '2026-01-01T00:00:00.000Z', end: '2027-02-01T00:00:00.000Z' },
+      } };
+      await storage.put('src', {
+        events: await crypto.encrypt(JSON.stringify([LEGACY_EVENT])),
+        syncState: await crypto.encrypt(JSON.stringify(sync)), selectedIds: ['cal'],
+      });
+      const saved = (await storage.get('src'))!;
+      expect(JSON.parse(await crypto.decrypt(saved.syncState as string))).toEqual(sync);
+      expect(JSON.parse(await crypto.decrypt(saved.events as string))).toEqual([LEGACY_EVENT]);
+      expect(saved.selectedIds).toEqual(['cal']);
+    });
+
     it('delete and clear remove only the given source', async () => {
       const { storage } = await factory();
       await storage.put('s1', row(['a'], {}, []));

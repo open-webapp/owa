@@ -10,7 +10,7 @@ import { createCalendarController } from '../../controller.js';
 //  - 86400001 ms / 86400000 ms boundaries kept verbatim.
 // Intentional divergences from notesdiary (only these): none in this file; the multi-source event key
 // form `src:cal:id` is asserted in events.test.ts (sole intentional divergence, see its header).
-const NOW = new Date('2026-01-31T00:00:00Z'); // window start 2026-01-01T00:00Z, end 2026-03-02T00:00Z
+const NOW = new Date('2026-01-31T00:00:00Z'); // UTC: candidate end 2027-02-01 local midnight
 const S = { id: 'a', email: 'a@x.com' };
 const cal = (id: string, primary = false) => ({ id, summary: id, primary, accessRole: 'owner' });
 const FUT = '2026-02-02T11:00:00.000Z';
@@ -39,6 +39,11 @@ function stubFetch(cals = [cal('primary', true)]) {
 const calls = (cid: string) => log.filter((l) => l.includes(`/calendars/${cid}/events`));
 function makeStorage(row?: any) {
   const rows = new Map<string, any>();
+  if (row?.syncState?.lastFullSyncAt) row.syncState.fullWindowByCalendar = Object.fromEntries(
+    Object.keys(row.syncState.lastFullSyncAt).map((id) => [id, {
+      version: 1, start: '2026-01-01T00:00:00.000Z', end: '2027-02-01T00:00:00.000Z',
+    }]),
+  );
   if (row) rows.set('a', row);
   return { rows, get: async (id: string) => rows.get(id) ?? null, put: async (id: string, r: any) => void rows.set(id, r),
     delete: async (id: string) => void rows.delete(id), clear: async (id: string) => void rows.delete(id) };
@@ -50,8 +55,8 @@ const ids = (c: any) => c.getEvents().map((e: any) => e.id).sort();
 const tokens = (st: any) => JSON.parse(st.rows.get('a').syncState).tokens;
 const T = NOW.getTime();
 
-beforeEach(() => { log = []; script = {}; });
-afterEach(() => vi.unstubAllGlobals());
+beforeEach(() => { vi.stubEnv('TZ', 'UTC'); log = []; script = {}; });
+afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
 describe('drive.calendar parity literals', () => {
   it('full sync older than 24 hours (86400001 ms) is refreshed with a full fetch', async () => {
@@ -163,12 +168,13 @@ describe('calendarCache parity literals', () => {
   it('filters selected calendars, excludes exact window edges, keeps overlaps; empty selection -> []', async () => {
     stubFetch([cal('primary', true), cal('other')]);
     const ws = '2026-01-01T00:00:00.000Z';
-    const we = '2026-03-02T00:00:00.000Z';
+    const we = '2027-02-01T00:00:00.000Z';
     const st = makeStorage({
       events: [
         fut('inside', 'primary'),
         ev('ends-at-start', 'primary', '2025-12-31T23:00:00.000Z', ws),
-        ev('starts-at-end', 'primary', we, '2026-03-02T01:00:00.000Z'),
+        ev('starts-at-end', 'primary', we, '2027-02-01T01:00:00.000Z'),
+        ev('former-plus-30', 'primary', '2026-03-02T00:00:00.000Z', '2026-03-02T01:00:00.000Z'),
         ev('overlap', 'primary', '2025-12-31T23:00:00.000Z', '2026-01-01T00:00:00.001Z'),
         fut('other-cal', 'other'),
       ],
@@ -176,7 +182,7 @@ describe('calendarCache parity literals', () => {
     });
     const c = make(st);
     await c.hydrate();
-    expect(ids(c)).toEqual(['inside', 'overlap']);
+    expect(ids(c)).toEqual(['former-plus-30', 'inside', 'overlap']);
   });
 });
 

@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CalendarPane, type CalendarPaneProps } from '../CalendarPane.js';
+import { addDays } from '../weekstripDates.js';
 
 function deferred() {
   let resolve!: () => void;
@@ -11,7 +12,8 @@ function deferred() {
 }
 
 function setup(loadDay: ReturnType<typeof vi.fn> | undefined = vi.fn()) {
-  let events = [event('2026-12-01')];
+  const baseline = Array.from({ length: 100 }, (_, i) => ({ ...event('2026-11-03'), id: `baseline-${i}`, summary: `Baseline ${i}` }));
+  let events = [...baseline, event('2026-12-01')];
   const controller = {
     subscribe: () => () => {},
     getEvents: vi.fn(() => events),
@@ -28,13 +30,13 @@ function setup(loadDay: ReturnType<typeof vi.fn> | undefined = vi.fn()) {
   fireEvent.click(screen.getByRole('button', { name: '2026-11-02' }));
   fireEvent.click(screen.getByRole('button', { name: 'Toggle calendar weeks' }));
   scroll.mockClear();
-  return { ...view, props, controller, setEvents: (keys: string[]) => { events = keys.map(event); } };
+  return { ...view, props, controller, setEvents: (keys: string[]) => { events = [...baseline, ...keys.map(event)]; } };
 }
 
 function event(key: string) {
   return {
     id: key, sourceId: 'source', calendarId: 'calendar', summary: `Event ${key}`,
-    start: { date: key }, end: { date: key }, isAllDay: true, selfResponseStatus: 'accepted', organizer: {},
+    start: { date: key }, end: { date: addDays(key, 1) }, isAllDay: true, selfResponseStatus: 'accepted', organizer: {},
   };
 }
 
@@ -107,6 +109,7 @@ describe('WeekStrip day loading', () => {
     fireEvent.click(day());
     expect(scroll).toHaveBeenCalledTimes(1);
     expect(day('2026-12-01').getAttribute('aria-pressed')).toBe('true');
+    expect(scroll.mock.instances[0]).toBe(screen.getByText('Event 2026-12-01').closest('.calendar-day-group')?.querySelector('.calendar-day-header'));
   });
 
   it('ignores completion after unmount', async () => {
@@ -126,7 +129,7 @@ describe('WeekStrip day loading', () => {
     const view = setup(vi.fn(() => pending.promise));
     fireEvent.click(day());
     expect(view.controller.loadDay).toHaveBeenCalledWith('2026-12-02');
-    const replacement = { ...view.controller, getEvents: vi.fn(() => [event('2026-12-01')]) } as unknown as CalendarPaneProps['controller'];
+    const replacement = { ...view.controller, getEvents: vi.fn(() => Array.from({ length: 100 }, (_, i) => ({ ...event('2026-11-03'), id: `replacement-${i}` }))) } as unknown as CalendarPaneProps['controller'];
     view.rerender(<CalendarPane {...view.props} controller={replacement} />);
     const reads = vi.mocked(view.controller.getEvents).mock.calls.length;
     await act(async () => pending.resolve());

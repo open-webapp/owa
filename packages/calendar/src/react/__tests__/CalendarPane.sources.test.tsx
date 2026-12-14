@@ -278,6 +278,6 @@ describe('CalendarPane with sources', () => {
     const controller = createFakeController({ sources: [A], status: { a: 'error' } });
     render(<CalendarPane {...paneProps({ sources: [A], controller })} />);
     expect(screen.getByRole('alert')).toHaveTextContent(/couldn't load calendar events/i);
-    expect(screen.queryByText(/no matching events in the next 30 days/i)).not.toBeInTheDocument();
+    expect(screen.queryByText('No matching events in the displayed date range')).not.toBeInTheDocument();
   });
 });

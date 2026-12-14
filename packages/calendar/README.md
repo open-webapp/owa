@@ -2,6 +2,8 @@
 
 Multi-account Google Calendar read-only sync (controller) plus React UI (`CalendarPane`, `CalendarSelector`). Storage and encryption are host-supplied adapters.
 
+> **0.18.0 is a BREAKING pre-1.0 minor.** `getEvents()` now exposes year-range candidates, while CalendarPane derives an RSVP-dependent displayed range. Existing host props and adapter method signatures remain compatible. See [0.18.0](#0180-breaking-pre-10-minor).
+>
 > **0.17.0 is additive and non-breaking.** The controller can load individual days, and CalendarPane adds a week strip and rendered close control. See [0.17.0](#0170-minor-additive-non-breaking).
 >
 > **0.16.0 is additive and non-breaking.** New optional `resolveContact` prop supplies contact names and avatars in the event details overlay. See [0.16.0](#0160-minor-additive-non-breaking).
@@ -64,11 +66,12 @@ void controller.refresh();   // then syncs from Google
 
 `createCalendarController({ sources, getToken, storage, crypto, now? })`
 
-- `hydrate(): Promise<void>` loads the stored rows and publishes cached events before any network call. Never throws. Offline, the cache stays visible.
+- `hydrate(): Promise<void>` loads the stored rows and publishes cached events before any network call. Never throws. Concurrent hydration, refresh, selection and day-load paths await the same per-source cache-load promise. Offline, only known cached events are available.
 - `refresh(): Promise<void>` syncs every source in parallel; never throws.
 - `retryDeferred(): Promise<void>` re-runs a refresh after a deferred pass (see [Deferred refresh](#deferred-refresh)).
-- `loadDay(dateKey): Promise<void>` synchronizes the requested day into the current snapshot. It is additive to the rolling sync window: loaded extra days are kept in memory for the current controller lifetime and are not persisted.
-- `getEvents(): CalendarEvent[]` stable snapshot (updated on `hydrate`/`refresh`/`setSelectedIds`/`clearSelectedIds`), sources concatenated in `sources` order. Only events that pass the read-time filter are returned (see [Window](#window)).
+- `loadDay(dateKey): Promise<void>` synchronizes a requested local day, including dates outside the automatic displayed range or year cap. Extra-day data is memory-only, never persisted, and cleared by `refresh()` or controller recreation; `retryDeferred()` retains it. Successful calendars/sources can contribute even when another fails.
+- `getEvents(): CalendarEvent[]` RSVP-agnostic selected-calendar candidate snapshot through the year cap, unioned with explicit day loads and deduplicated by source/calendar/event identity. Automatic candidates are concatenated in `sources` order. References are stable between publishes, not across publishes. **Broadened in 0.18.0:** this is no longer the pane's displayed subset or a ±30-day snapshot (see [Window](#window)).
+- Optional `getEventRangeMetadata(): CalendarEventRangeMetadata` returns `{ candidateEvents: readonly CalendarEvent[]; loadedDateKeys: readonly string[] }`. It separates automatic candidates from completed nonempty explicit-day loads, is published alongside events with stable references between publishes, and is never persisted. CalendarPane feature-detects it; external controllers need not implement a new mandatory method.
 - `getState(): { loading, error, deferred, lastSyncAt }`:
   - `loading`: a refresh pass is in flight.
   - `error`: true only when every selected calendar (across sources) errored and nothing is cached.
@@ -105,17 +108,23 @@ void controller.refresh();   // then syncs from Google
 
 Per calendar:
 
-- Full (windowed) sync when there is no sync token, no `lastFullSyncAt` for that calendar, or the last full sync is more than 24h old. Full sync uses `singleEvents=true`, window now -30d .. now +30d (RFC3339, no milliseconds), all pages (`maxResults=250`), and stores `nextSyncToken` and `lastFullSyncAt`.
-- Otherwise incremental with `syncToken` (no time bounds); cancelled items remove events.
+- Full candidate sync when there is no sync token, no `lastFullSyncAt`, the last full sync is more than 24h old, or coverage is missing, unknown or does not enclose the current candidate range (including an advancing local anniversary cap). Uses `singleEvents=true`, now -30 elapsed days through the exclusive local midnight after next year's clamped anniversary date (RFC3339, no milliseconds), and all pages (`maxResults=250`).
+- Otherwise incremental with `syncToken` and pagination only, without time bounds; cancelled items remove events. A token alone never proves year coverage.
 - HTTP 410 (`gone`): token dropped, full windowed resync.
 - A failing calendar is retried once immediately (deferred errors are not retried).
-- Calendars are isolated: one failing calendar keeps its cached events and token; other calendars and sources are unaffected.
+- All pages must succeed before a calendar's replacement events, final token, full-sync timestamp and coverage are committed. A later-page failure cannot publish a partial replacement or advance coverage. Calendars are isolated: a failed calendar retains its prior cache/token/coverage (subject to normal past pruning); successful calendars and sources still update. This is per-calendar atomicity, not an all-source transaction.
 - Per-source status: if some targeted calendars succeed and none reports a scope error, the source is `ok` (failed calendars keep their cached events). A scope error gives `needs-scope`. If every targeted calendar fails, the status follows the `sourceStatus` rules above (`error` for non-network failures, unchanged on network-only failures).
 
 ### Window
 
 - Stored events whose end is strictly before now -30d are pruned on refresh.
-- Read-time filter (`getEvents()`): events on deselected calendars are hidden; events are kept when they end after now -30d and start before now +30d (edges excluded, overlaps kept).
+- **Candidate range (`getEvents()`):** selected-calendar events with valid bounds that overlap now -30 elapsed days through the year cap (`end > lower bound`, `start < cap`). All-day dates use local midnight and exclusive ends. The cap includes the whole local anniversary date next year, ending at its following local midnight; February 29 clamps to February 28 in a non-leap year. Explicit-day results are a separate union.
+- **Automatic pane range:** retain the past lower bound and always show all matching overlaps before `now + 30 * 24h`, even if there are more than 100. If fewer than 100 qualifying occurrences fall before that baseline end, extend through the whole local start date of the chronological 100th, bounded by the cap. If fewer than 100 are known through the cap, use the cap and show the available matches. The dense baseline keeps its exact elapsed-time boundary; it is not rounded to midnight.
+- Count selected-calendar/source occurrences after active RSVP membership and optimistic status overrides, deduplicated by source/calendar/event key and sorted by start instant. Ongoing timed and today's all-day events count when their valid end is strictly after now; ended events can remain in past display but do not count. Recurring instances count separately; mirrored events on different calendars count separately. Invalid or reversed bounds do not qualify. Open-detail retention is display-only and does not supply another match.
+- Example (UTC local time): at June 1, 2026, 12:00, the baseline ends July 1 at 12:00. With 99 qualifying baseline matches and the 100th on July 5, the pane includes all matching July 5 events and ends July 6 at 00:00; a July 6 event stays cached but hidden. With 140 baseline matches, all 140 remain visible and the automatic end stays July 1 at 12:00. The year cap is June 2, 2027, 00:00.
+- Explicitly loaded dates remain visible outside this automatic range, including beyond the cap, subject to RSVP filtering. Extra-only occurrences do not count toward the automatic 100; an occurrence also known as an automatic candidate counts once. Strip dimming follows displayed dates, not the entire cached year.
+- RSVP changes recalculate locally without Google requests. Fetching a bounded year costs more initial/full-sync traffic and cache space; all pages are fetched regardless of item count, then eligible incremental tokens are reused. The exported `getRollingWindow(now)` keeps its original ±30-elapsed-day contract.
+- Offline or after partial failures, the pane uses only known events: fewer than 100 does not prove that no other matches exist. Legacy external controllers without range metadata use their supplied in-cap snapshot as known candidates and track explicit requests in the pane; pre-mount manual loads cannot be distinguished from candidates. No completeness claim or new mandatory host prop is introduced.
 
 ## Adapters
 
@@ -131,13 +140,15 @@ interface SyncState {
   tokens: Record<calendarId, string>;
   lastFullSyncAt?: Record<calendarId, number>; // ms epoch; absent on 0.1.0 rows
   lastSyncAt?: number;                         // ms epoch; absent on 0.1.0 rows
+  fullWindowByCalendar?: Record<calendarId, CalendarFullWindow>;
 }
+interface CalendarFullWindow { version: 1; start: string; end: string }
 interface CryptoAdapter { encrypt(s: string): Promise<string>; decrypt(s: string): Promise<string> }
 ```
 
 The controller writes `events` and `syncState` as `crypto.encrypt(JSON.stringify(...))` strings and `selectedIds` as a plain array. On read, string values are decrypted and parsed; non-string (legacy plain) values are used as-is. Corrupt rows or decrypt failures read back as empty.
 
-Rows written by 0.1.0 (no `lastFullSyncAt`/`lastSyncAt`, no retained-calendar data) still read. A missing `lastFullSyncAt` triggers one full windowed sync on the next refresh.
+Old plain or encrypted rows, including 0.1.0 rows, still hydrate immediately without clearing cached events. Optional versioned `fullWindowByCalendar` lives inside the encrypted sync-state payload; missing/unknown/insufficient coverage forces a full candidate expansion on the next online refresh even with a fresh old token. A completed full sync records coverage; eligible subsequent refreshes use the token until the 24h or cap-renewal rule requires another full sync. Failed expansion leaves prior coverage intact. StorageAdapter/CryptoAdapter method signatures are unchanged, and persistence remains best effort.
 
 ### Contract harness
 
@@ -269,7 +280,7 @@ The chips appear in order: Accepted, Maybe, Declined, Unaccepted (O). Accepted, 
 
 O is an exclusive shortcut: clicking it saves the current RSVP selection and selects only `needsAction`. Clicking O again restores that saved selection. O is pressed only when `needsAction` is the sole selected status. Unanswered events follow the active membership within existing calendar/window filters. Explicit empty host selections remain empty; host rerenders do not normalize membership or emit callbacks.
 
-The Unaccepted badge is always visible, including at zero. It counts `needsAction` events from the controller's selected-calendar, rolling ±30-day snapshot before RSVP filtering. Visible counts cap at `99+`; the chip's `aria-label` and `title` expose the full count.
+The Unaccepted badge is always visible, including at zero. It counts effective `needsAction` occurrences in the selected-calendar displayed date range, including retained past and explicit loaded dates, before RSVP filtering and deduplicated by source/calendar/event key. It excludes hidden later year candidates and detail-only retention; it never feeds the automatic horizon calculation. Visible counts cap at `99+`; the chip's `aria-label` and `title` expose the full count.
 
 Built-in copy (overridable only through the slots above):
 
@@ -277,7 +288,7 @@ Built-in copy (overridable only through the slots above):
 - Reauth: "Calendar connection needs reauthorization." with "Reconnect to restore sync".
 - Error with nothing cached: "Couldn't load calendar events. Try again shortly."
 - Loading: "Loading calendar…".
-- Empty: "No matching events in the next 30 days".
+- Empty: "No matching events in the displayed date range".
 
 #### Footer calendar selection
 
@@ -344,6 +355,14 @@ The `--calendar-footer-height` variable is the one host value the overlay reads.
 The shared `.calendar-selector-trigger` uses border-box inline-flex, centered alignment, an 8px gap, 36px minimum height, 8px 12px padding, 6px radius, a 1px solid control border, inherited font and pointer cursor. `.calendar-selector-trigger-label` bounds long labels with ellipsis; `.calendar-selector-chevron` stays 12px and does not shrink or add a tab stop. Existing scoped surface/text/control-border tokens style the resting trigger, the hover token supplies its hover background, and the focus token supplies a 2px `:focus-visible` outline with 2px offset. The default 64px footer and 6px upward clearance remain unchanged. Only pane dropdowns use the approved trigger-left, pane-inset and available-height exception; standalone selectors retain their existing right-aligned 220px-to-320px geometry and 240px options cap. Import the shipped stylesheet for both footer and standalone use.
 
 Done, Select all and Clear use the approved action-only flat styling via `.calendar-selector-actions > button` in standalone and grouped footer dropdowns: transparent resting background, zero border, no shadow, inherited font, `--calendar-selector-text` color and pointer cursor. Hover uses `--calendar-hover`; pointer focus has no decorative outline, while keyboard `:focus-visible` uses a 2px solid `--calendar-focus` outline with 2px offset. Action padding, row flex layout and 8px gap/top/bottom margins, footer/dropdown geometry, trigger/search/option styling, other native controls and all selection, callback and focus-return contracts are preserved.
+
+## 0.18.0 (BREAKING pre-1.0 minor)
+
+- **Observable broadening:** controller `getEvents()` now exposes selected-calendar year candidates plus explicit day loads, rather than only ±30 days. CalendarPane derives its own active-RSVP range: all baseline matches, then through the complete local 100th date when needed, capped at the complete clamped anniversary date. Consumers requiring the old subset must apply their own range filter; exported `getRollingWindow` remains compatible.
+- Effective optimistic RSVP statuses determine the target; ended past events remain visible without counting. The Unaccepted badge uses the displayed range plus explicit dates before RSVP filtering. Empty copy is now "No matching events in the displayed date range".
+- Full sync fetches every candidate page and commits each calendar only after completion. Optional encrypted coverage metadata upgrades legacy rows on the next online refresh; fresh tokens with unknown coverage require expansion. Valid coverage permits token-only incrementals; 24h expiry and advancing cap boundaries renew it. Partial/offline results describe known events, not exhaustive availability.
+- Optional `getEventRangeMetadata` separates automatic candidates from memory-only day extras; legacy controllers still render via fallback. Manual navigation can reveal dates beyond the automatic cutoff/cap without contributing extra-only events to the target or persisting them. Initial/full-sync traffic and cache size increase in exchange for local RSVP changes without refetching.
+- Existing controller calls, host props and adapter method signatures remain compatible; no new mandatory prop or method. The host still owns refresh scheduling, RSVP writes, tokens, storage and encryption. Cache hydration shares a per-source in-flight promise across controller operations.
 
 ## 0.17.2 (patch)
 

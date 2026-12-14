@@ -589,7 +589,7 @@ describe('CalendarPane', () => {
 
   it('shows empty state plus a zero-event Today header when connected and no events', () => {
     render(<CalendarPane {...baseProps({ events: [] })} />);
-    expect(screen.getByText(/no matching events in the next 30 days/i)).toBeInTheDocument();
+    expect(screen.getByText('No matching events in the displayed date range', { exact: true })).toBeInTheDocument();
     expect(document.querySelectorAll('.calendar-day-header').length).toBe(1);
     expect(document.querySelectorAll('.calendar-event-row').length).toBe(0);
     expect(document.querySelectorAll('.calendar-event-allday').length).toBe(0);
@@ -597,7 +597,7 @@ describe('CalendarPane', () => {
 
   it('shows a distinct error state (not the empty state) when a fetch failed and no events are cached', () => {
     render(<CalendarPane {...baseProps({ events: [], error: true })} />);
-    expect(screen.queryByText(/no events in the next 30 days/i)).not.toBeInTheDocument();
+    expect(screen.queryByText('No matching events in the displayed date range')).not.toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent(/couldn't load calendar events/i);
   });
 
@@ -1190,8 +1190,7 @@ describe('CalendarPane', () => {
     expect(document.querySelectorAll('.calendar-event-row--current').length).toBe(0);
     expect(screen.getByText('All Day Thing').closest('.calendar-event-allday')).not.toBeNull();
     expect(screen.queryByText('Declined But In Progress')).not.toBeInTheDocument();
-    const invalidRow = screen.getByText('Invalid Timestamps').closest('.calendar-event-row')!;
-    expect(invalidRow).not.toHaveClass('calendar-event-row--current');
+    expect(screen.queryByText('Invalid Timestamps')).not.toBeInTheDocument();
   });
 
   it('does not let a stale boundary timeout affect replacement rows after events change', () => {
@@ -1606,9 +1605,6 @@ describe('CalendarPane', () => {
           act(() => {
             vi.advanceTimersByTime(30 * 60 * 1000 - 30000);
           });
-          act(() => {
-            vi.runOnlyPendingTimers();
-          });
           expect(scrollIntoView).toHaveBeenCalledTimes(2);
           expect(scrollIntoView).toHaveBeenLastCalledWith({ behavior: 'smooth', block: 'center' });
           expect(scrollIntoView.mock.instances[1]).toBe(rowB);
@@ -1618,9 +1614,6 @@ describe('CalendarPane', () => {
           // to the today header.
           act(() => {
             vi.advanceTimersByTime(60 * 60 * 1000);
-          });
-          act(() => {
-            vi.runOnlyPendingTimers();
           });
           expect(scrollIntoView).toHaveBeenCalledTimes(3);
           expect(scrollIntoView).toHaveBeenLastCalledWith({ behavior: 'smooth', block: 'start' });
@@ -2044,6 +2037,8 @@ describe('CalendarPane', () => {
     beforeEach(() => {
       // userEvent's internal async waits deadlock under fake timers.
       vi.useRealTimers();
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2026-09-27T12:00:00Z'));
       setWidth(1200);
       setWin({ screenX: 0, screenY: 0, outerWidth: 1400, outerHeight: 900 });
     });

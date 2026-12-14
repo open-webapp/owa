@@ -104,6 +104,7 @@ describe('CalendarPane RSVP change', () => {
     fireEvent.click(radio('No'));
     fireEvent.click(send());
     expect(h).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }), 'declined', undefined);
+    await flush();
   });
 
   it('no radio checked when self is needsAction', () => {
@@ -189,5 +190,30 @@ describe('CalendarPane RSVP change', () => {
     act(() => notify());
     expect(radio('No')).toHaveAttribute('aria-checked', 'true');
     expect(within(document.body).getAllByRole('img', { name: 'declined' }).length).toBeGreaterThan(0);
+  });
+
+  it('recomputes the horizon optimistically, keeps detail exempt from counting, and restores the boundary on rejection', async () => {
+    const base = Array.from({ length: 99 }, (_, i) => inviteEvent({ id: `base-${i}`, summary: `base-${i}`,
+      start: { dateTime: '2026-09-28T10:00:00Z' }, end: { dateTime: '2026-09-28T11:00:00Z' } }));
+    const alpha = inviteEvent({ start: { dateTime: '2026-09-27T11:00:00Z' }, end: { dateTime: '2026-09-27T13:00:00Z' } });
+    const far = inviteEvent({ id: 'far', summary: 'December hundredth', start: { dateTime: '2026-12-01T10:00:00Z' }, end: { dateTime: '2026-12-01T11:00:00Z' } });
+    const later = inviteEvent({ id: 'later', summary: 'December next date', start: { dateTime: '2026-12-02T10:00:00Z' }, end: { dateTime: '2026-12-02T11:00:00Z' } });
+    let reject!: (e: Error) => void;
+    const handler = vi.fn(() => new Promise<void>((_resolve, r) => { reject = r; }));
+    setup([...base, alpha, far, later], handler, { selectedRsvpStatuses: new Set(['accepted']) });
+    expect(screen.queryByText('December hundredth')).not.toBeInTheDocument();
+    open();
+    fireEvent.click(radio('No'));
+    fireEvent.click(send());
+    expect(screen.getByText('December hundredth')).toBeInTheDocument();
+    expect(screen.queryByText('December next date')).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Alpha' })).toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    await act(async () => { reject(new Error('offline')); });
+    expect(screen.queryByText('December hundredth')).not.toBeInTheDocument();
+    expect(screen.getByText("Couldn't update RSVP.")).toBeVisible();
+    expect(handler).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }), 'declined', undefined);
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.getByRole('link', { name: 'Alpha' })).toBeInTheDocument();
   });
 });

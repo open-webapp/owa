@@ -7,6 +7,9 @@ import type { CalendarEvent } from '../types.js';
 
 const NOW = new Date('2026-01-31T00:00:00Z');
 const S = { id: 'a', email: 'a@x.com' };
+const fullWindowByCalendar = Object.fromEntries(['primary', 'B'].map((id) => [id, {
+  version: 1, start: '2026-01-01T00:00:00.000Z', end: new Date(2027, 1, 1).toISOString(),
+}]));
 const cal = (id: string, primary = false) => ({ id, summary: id, primary, accessRole: 'owner' });
 
 const ev = (id: string, calendarId: string, endIso: string): CalendarEvent => ({
@@ -14,7 +17,7 @@ const ev = (id: string, calendarId: string, endIso: string): CalendarEvent => ({
   sourceId: 'a',
   calendarId,
   summary: id,
-  start: { dateTime: '2026-02-01T10:00:00.000Z' },
+  start: { dateTime: new Date(new Date(endIso).getTime() - 3600_000).toISOString() },
   end: { dateTime: endIso },
   isAllDay: false,
   selfResponseStatus: 'accepted',
@@ -28,7 +31,7 @@ const apiEvent = (id: string, endIso: string) => ({
   id,
   summary: id,
   status: 'confirmed',
-  start: { dateTime: '2026-02-03T10:00:00Z' },
+  start: { dateTime: new Date(new Date(endIso).getTime() - 3600_000).toISOString() },
   end: { dateTime: endIso },
   htmlLink: '',
 });
@@ -80,10 +83,46 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('cache-first hydrate (G2)', () => {
+  it.each(['storage', 'decrypt'] as const)('shares pending %s hydration with refresh, day loading and selection', async (blocked) => {
+    const storage = makeStorage({
+      events: JSON.stringify([ev('cached', 'primary', FUT)]),
+      syncState: JSON.stringify({ tokens: { primary: 'TOK' }, lastFullSyncAt: { primary: NOW.getTime() }, fullWindowByCalendar }),
+      selectedIds: ['primary'],
+    });
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const get = vi.spyOn(storage, 'get').mockImplementation(async (id) => {
+      if (blocked === 'storage') await pending;
+      return storage.rows.get(id) ?? null;
+    });
+    const put = vi.spyOn(storage, 'put');
+    const crypto = { ...identity, decrypt: vi.fn(async (value: string) => {
+      if (blocked === 'decrypt') await pending;
+      return value;
+    }) };
+    stubFetch();
+    const c = make(storage, crypto);
+    const hydration = c.hydrate();
+    if (blocked === 'decrypt') await vi.waitFor(() => expect(crypto.decrypt).toHaveBeenCalled());
+    const refresh = c.refresh();
+    const day = c.loadDay('2026-02-02');
+    const selection = c.setSelectedIds('a', ['primary']);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const premature = { requests: [...log], writes: put.mock.calls.length };
+    release();
+    await Promise.all([hydration, refresh, day, selection]);
+    expect(premature).toEqual({ requests: [], writes: 0 });
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(ids(c)).toEqual(['cached']);
+    const reloaded = make(storage);
+    await reloaded.hydrate();
+    expect(ids(reloaded)).toEqual(['cached']);
+  });
+
   it('publishes cached events before the first fetch resolves, then refresh merges', async () => {
     const storage = makeStorage({
       events: [ev('cached', 'primary', FUT)],
-      syncState: { tokens: { primary: 'TOK' }, lastFullSyncAt: { primary: NOW.getTime() } },
+      syncState: { tokens: { primary: 'TOK' }, lastFullSyncAt: { primary: NOW.getTime() }, fullWindowByCalendar },
       selectedIds: ['primary'],
     });
     stubFetch();
@@ -124,7 +163,7 @@ describe('offline + retained selection (G3)', () => {
   it('deselect then reselect restores B instantly from cache and uses its stored syncToken', async () => {
     const storage = makeStorage({
       events: [ev('p1', 'primary', FUT), ev('b1', 'B', FUT)],
-      syncState: { tokens: { primary: 'TP', B: 'TB' }, lastFullSyncAt: { primary: NOW.getTime(), B: NOW.getTime() } },
+      syncState: { tokens: { primary: 'TP', B: 'TB' }, lastFullSyncAt: { primary: NOW.getTime(), B: NOW.getTime() }, fullWindowByCalendar },
       selectedIds: ['primary', 'B'],
     });
     stubFetch();
@@ -155,7 +194,7 @@ describe('window prune (G6)', () => {
         ev('edge', 'primary', '2026-01-01T00:00:00.000Z'),
         ev('keep', 'primary', FUT),
       ],
-      syncState: { tokens: { primary: 'TOK' }, lastFullSyncAt: { primary: NOW.getTime() } },
+      syncState: { tokens: { primary: 'TOK' }, lastFullSyncAt: { primary: NOW.getTime() }, fullWindowByCalendar },
       selectedIds: ['primary'],
     });
     stubFetch();

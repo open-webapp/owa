@@ -4,7 +4,7 @@ process.env.TZ = 'Asia/Kolkata';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, fireEvent, within, act } from '@testing-library/react';
 import { CalendarPane } from '../CalendarPane.js';
-import { baseProps } from './helpers.js';
+import { baseProps, makeEvent } from './helpers.js';
 
 describe('CalendarPane week strip local date in Asia/Kolkata', () => {
   beforeEach(() => {
@@ -32,7 +32,8 @@ describe('CalendarPane week strip local date in Asia/Kolkata', () => {
   });
 
   it('loads an outside-window day using the clicked local date key', async () => {
-    const props = baseProps({ events: [] });
+    const props = baseProps({ events: Array.from({ length: 100 }, (_, i) => makeEvent({ id: `base-${i}`,
+      start: { dateTime: '2026-10-26T10:00:00+05:30' }, end: { dateTime: '2026-10-26T11:00:00+05:30' } })) });
     const loadDay = vi.fn(async () => {});
     props.controller.loadDay = loadDay;
     const { getByRole } = render(<CalendarPane {...props} />);

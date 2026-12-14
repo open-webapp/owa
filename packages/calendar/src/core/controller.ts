@@ -1,5 +1,6 @@
 import { CalendarFetchError, fetchCalendarList, fetchDayEvents, isRefreshDeferredError } from './fetch.js';
 import { parseEvent } from './events.js';
+import { getCandidateWindow, getEventBounds, overlapsEventWindow } from './futureHorizon.js';
 import { reconcileSelection } from './reconcile.js';
 import { syncCalendar, type CalendarSyncResult } from './sync.js';
 import type { CryptoAdapter, StorageAdapter, SyncState } from './storage.js';
@@ -23,6 +24,13 @@ export interface CalendarControllerState {
   lastSyncAt: number | null;
 }
 
+export interface CalendarEventRangeMetadata {
+  /** Selected automatic-window candidates, excluding events known only from explicit day loads. */
+  candidateEvents: readonly CalendarEvent[];
+  /** Completed explicit day loads with nonempty results; never persisted. */
+  loadedDateKeys: readonly string[];
+}
+
 export interface CalendarController {
   hydrate(): Promise<void>;
   refresh(): Promise<void>;
@@ -31,6 +39,8 @@ export interface CalendarController {
   retryDeferred(): Promise<void>;
   getState(): CalendarControllerState;
   getEvents(): CalendarEvent[];
+  /** Published alongside events; references remain stable until the next publish. */
+  getEventRangeMetadata?(): CalendarEventRangeMetadata;
   getSourceStatus(): Record<string, SourceStatus>;
   readonly sourceStatus: Record<string, SourceStatus>;
   getCalendars(sourceId: string): CalendarInfo[];
@@ -42,6 +52,7 @@ export interface CalendarController {
 
 interface SourceState {
   loaded: boolean;
+  loadPromise?: Promise<void>;
   events: CalendarEvent[];
   syncState: SyncState;
   selectedIds: string[];
@@ -59,6 +70,7 @@ export function createCalendarController(opts: CalendarControllerOptions): Calen
   const state = new Map<string, SourceState>();
   const listeners = new Set<() => void>();
   let snapshot: CalendarEvent[] = [];
+  let rangeSnapshot: CalendarEventRangeMetadata = { candidateEvents: [], loadedDateKeys: [] };
   const extraDays = new Map<string, CalendarEvent[]>();
   let dayLoading = false;
   let dayGeneration = 0;
@@ -80,22 +92,23 @@ export function createCalendarController(opts: CalendarControllerOptions): Calen
   }
 
   function publish() {
-    snapshot = sources.flatMap((s) => {
+    const window = getCandidateWindow(now());
+    const ws = new Date(window.start).getTime();
+    const we = new Date(window.end).getTime();
+    const candidateEvents = sources.flatMap((s) => {
       const st = state.get(s.id)!;
-      const ws = now().getTime() - 30 * 86400000;
-      const we = now().getTime() + 30 * 86400000;
-      const ms = (v: string | undefined, d: number) => {
-        const t = v ? new Date(v).getTime() : NaN;
-        return Number.isNaN(t) ? d : t;
-      };
       // read-time window: exact edges excluded, overlaps kept (notesdiary loadCached)
       return st.events.filter(
         (e) =>
           (!e.calendarId || st.selectedIds.includes(e.calendarId)) &&
-          ms(e.end.dateTime ?? e.end.date, Infinity) > ws &&
-          ms(e.start.dateTime ?? e.start.date, -Infinity) < we,
+          overlapsEventWindow(e, ws, we),
       );
     });
+    rangeSnapshot = {
+      candidateEvents,
+      loadedDateKeys: [...extraDays].filter(([, events]) => events.length > 0).map(([dateKey]) => dateKey),
+    };
+    snapshot = [...candidateEvents];
     const key = (e: CalendarEvent) => JSON.stringify([e.sourceId, e.calendarId, e.id]);
     const seen = new Set(snapshot.map(key));
     for (const events of extraDays.values()) {
@@ -122,20 +135,25 @@ export function createCalendarController(opts: CalendarControllerOptions): Calen
     return (v ?? fallback) as T;
   }
 
-  async function load(sourceId: string) {
+  function load(sourceId: string): Promise<void> {
     const st = state.get(sourceId)!;
-    if (st.loaded) return;
-    st.loaded = true;
-    try {
-      const row = await storage.get(sourceId);
-      if (!row) return;
-      st.events = await decode<CalendarEvent[]>(row.events, []);
-      const ss = await decode<SyncState | null>(row.syncState, null);
-      st.syncState = ss && ss.tokens ? ss : { tokens: {} };
-      if (Array.isArray(row.selectedIds)) st.selectedIds = row.selectedIds;
-    } catch {
-      /* unreadable cache: start empty */
-    }
+    if (st.loaded) return Promise.resolve();
+    if (st.loadPromise) return st.loadPromise;
+    st.loadPromise = (async () => {
+      try {
+        const row = await storage.get(sourceId);
+        if (!row) return;
+        st.events = await decode<CalendarEvent[]>(row.events, []);
+        const ss = await decode<SyncState | null>(row.syncState, null);
+        st.syncState = ss && ss.tokens ? ss : { tokens: {} };
+        if (Array.isArray(row.selectedIds)) st.selectedIds = row.selectedIds;
+      } catch {
+        /* unreadable cache: start empty */
+      } finally {
+        st.loaded = true;
+      }
+    })();
+    return st.loadPromise;
   }
 
   async function persist(sourceId: string) {
@@ -176,6 +194,7 @@ export function createCalendarController(opts: CalendarControllerOptions): Calen
       const synced: string[] = [];
       const tokens: Record<string, string> = { ...st.syncState.tokens };
       const lastFull: Record<string, number> = { ...st.syncState.lastFullSyncAt };
+      const fullWindows = { ...st.syncState.fullWindowByCalendar };
       const failures: unknown[] = [];
       for (const calendarId of targets) {
         try {
@@ -187,6 +206,7 @@ export function createCalendarController(opts: CalendarControllerOptions): Calen
               existing: st.events.filter((e) => e.calendarId === calendarId),
               syncToken: st.syncState.tokens[calendarId],
               lastFullSyncAt: st.syncState.lastFullSyncAt?.[calendarId],
+              fullWindow: st.syncState.fullWindowByCalendar?.[calendarId],
               now: now(),
             }),
           );
@@ -196,6 +216,7 @@ export function createCalendarController(opts: CalendarControllerOptions): Calen
           if (res.syncToken) tokens[calendarId] = res.syncToken;
           else delete tokens[calendarId];
           if (res.full) lastFull[calendarId] = now().getTime();
+          if (res.fullWindow) fullWindows[calendarId] = res.fullWindow;
         } catch (e) {
           if (isRefreshDeferredError(e)) throw e;
           failures.push(e);
@@ -203,15 +224,13 @@ export function createCalendarController(opts: CalendarControllerOptions): Calen
         }
       }
       const winStart = new Date(now().getTime() - 30 * 86400000).getTime();
-      const endMs = (e: CalendarEvent) => {
-        const v = e.end.dateTime ?? e.end.date;
-        const t = v ? new Date(v).getTime() : NaN;
-        return Number.isNaN(t) ? Infinity : t;
-      };
       st.events = [...st.events.filter((e) => !(e.calendarId && synced.includes(e.calendarId))), ...fresh].filter(
-        (e) => endMs(e) >= winStart,
+        (e) => {
+          const bounds = getEventBounds(e);
+          return bounds !== null && bounds.end >= winStart;
+        },
       );
-      st.syncState = { ...st.syncState, tokens, lastFullSyncAt: lastFull };
+      st.syncState = { ...st.syncState, tokens, lastFullSyncAt: lastFull, fullWindowByCalendar: fullWindows };
       if (st.gen === gen) st.selectedIds = selected;
       if (failures.length === 0) st.status = 'ok';
       else if (failures.some((e) => e instanceof CalendarFetchError && e.kind === 'scope')) st.status = 'needs-scope';
@@ -328,6 +347,7 @@ export function createCalendarController(opts: CalendarControllerOptions): Calen
       };
     },
     getEvents: () => snapshot,
+    getEventRangeMetadata: () => rangeSnapshot,
     getSourceStatus: () => statusSnapshot,
     get sourceStatus() {
       return statusSnapshot;

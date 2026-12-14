@@ -52,7 +52,7 @@ function makeFakeStorage() {
 const crypto = { encrypt: async (s: string) => s, decrypt: async (s: string) => s };
 const NOW = new Date('2026-01-31T00:00:00Z');
 const TIME_MIN = '2026-01-01T00:00:00Z';
-const TIME_MAX = '2026-03-02T00:00:00Z';
+const TIME_MAX = new Date(NOW.getFullYear() + 1, NOW.getMonth(), NOW.getDate() + 1).toISOString().replace('.000Z', 'Z');
 
 const A = { id: 'a', email: 'a@x.com' };
 const B = { id: 'b', email: 'b@x.com' };

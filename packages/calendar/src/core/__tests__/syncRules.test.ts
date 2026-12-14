@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as pkg from '../../index.js';
 import { createCalendarController } from '../controller.js';
+import { getCandidateWindow } from '../futureHorizon.js';
 
 // Notesdiary sync rules (G4): 24h full rule, retry-once, per-calendar isolation, deferred, lastSyncAt.
 const NOW = new Date('2026-01-31T00:00:00Z');
@@ -83,7 +84,7 @@ afterEach(() => {
 describe('full vs incremental', () => {
   it('uses incremental (syncToken only) when token present and lastFullSyncAt < 24h', async () => {
     stubFetch();
-    const c = make(makeStorage(row({ tokens: { primary: 'TOK' }, lastFullSyncAt: { primary: NOW.getTime() - 23 * H } })));
+    const c = make(makeStorage(row({ tokens: { primary: 'TOK' }, lastFullSyncAt: { primary: NOW.getTime() - 23 * H }, fullWindowByCalendar: { primary: { version: 1, ...getCandidateWindow(NOW) } } })));
     await c.refresh();
     const calls = eventCalls();
     expect(calls).toHaveLength(1);
@@ -93,7 +94,7 @@ describe('full vs incremental', () => {
 
   it('exactly 24h old still uses incremental', async () => {
     stubFetch();
-    const c = make(makeStorage(row({ tokens: { primary: 'TOK' }, lastFullSyncAt: { primary: NOW.getTime() - 24 * H } })));
+    const c = make(makeStorage(row({ tokens: { primary: 'TOK' }, lastFullSyncAt: { primary: NOW.getTime() - 24 * H }, fullWindowByCalendar: { primary: { version: 1, ...getCandidateWindow(NOW) } } })));
     await c.refresh();
     expect(eventCalls()[0]).toContain('syncToken=TOK');
   });
@@ -124,7 +125,7 @@ describe('full vs incremental', () => {
   it('falls back to full on 410', async () => {
     stubFetch();
     script.primary = [410, [item('x')]];
-    const c = make(makeStorage(row({ tokens: { primary: 'TOK' }, lastFullSyncAt: { primary: NOW.getTime() - H } })));
+    const c = make(makeStorage(row({ tokens: { primary: 'TOK' }, lastFullSyncAt: { primary: NOW.getTime() - H }, fullWindowByCalendar: { primary: { version: 1, ...getCandidateWindow(NOW) } } })));
     await c.refresh();
     const calls = eventCalls();
     expect(calls).toHaveLength(2);

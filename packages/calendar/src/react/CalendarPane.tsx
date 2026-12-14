@@ -15,6 +15,7 @@ import {
 import { GroupedCalendarSelector } from './CalendarSelector.js';
 import { EventDetails } from './EventDetails.js';
 import { WeekStrip } from './WeekStrip.js';
+import { getCandidateWindow, getEventBounds, getFutureHorizon, overlapsEventWindow } from '../core/futureHorizon.js';
 
 export type RsvpSelection = Set<RsvpStatus>;
 
@@ -200,6 +201,9 @@ export function CalendarPane(props: CalendarPaneProps) {
   }, [controller]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const serverEvents = useMemo(() => controller.getEvents(), [controller, version]);
+  // Read range provenance from the same publication as the event snapshot.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const rangeMetadata = useMemo(() => controller.getEventRangeMetadata?.(), [controller, version]);
   const [overrides, setOverrides] = useState<Map<string, RsvpStatus>>(() => new Map());
   const events = useMemo(
     () =>
@@ -246,7 +250,8 @@ export function CalendarPane(props: CalendarPaneProps) {
   const needsReauth = connected && (props.needsReauth ?? (sources.length > 0 && needsScopeSources.length === sources.length));
   const sourceColor = (id: string) => SOURCE_COLORS[Math.max(0, sources.findIndex((s) => s.id === id)) % SOURCE_COLORS.length];
   const sourceEmail = (id: string) => sources.find((s) => s.id === id)?.email ?? '';
-  const todayIso = toIsoDate(new Date());
+  const [now, setNow] = useState(() => new Date());
+  const todayIso = toIsoDate(now);
   const [selectedDay, setSelectedDay] = useState(todayIso);
   const dayHeaderRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const timedEventRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -258,7 +263,6 @@ export function CalendarPane(props: CalendarPaneProps) {
   const anchorSnapshotRef = useRef<{ anchor: string; offsets: Map<string, number> } | null>(null);
   const didMountRsvpRef = useRef(false);
   const savedRsvpRef = useRef<RsvpSelection | null>(null);
-  const [now, setNow] = useState(() => new Date());
   const [detail, setDetail] = useState<{ snapshot: CalendarEvent; trigger: HTMLElement } | null>(null);
   const detailKey = detail ? getCalendarEventKey(detail.snapshot) : null;
   detailKeyRef.current = detailKey;
@@ -324,6 +328,22 @@ export function CalendarPane(props: CalendarPaneProps) {
     .map((s) => `${s.id}:${[...controller.getSelectedIds(s.id)].sort().join(',')}`)
     .join('|');
   const rsvpSignature = [...selectedRsvpStatuses].sort().join(',');
+  const [legacyRange, setLegacyRange] = useState<{
+    controller: CalendarController; selection: string; dates: string[]; excluded: Set<string>;
+  } | null>(null);
+  const activeLegacyRange = legacyRange?.controller === controller && legacyRange.selection === selectionSignature
+    ? legacyRange : null;
+  useEffect(() => {
+    // Old controllers cannot identify pre-mount extras. Track only successful loads in this pane,
+    // and forget manual-only identities once they leave the available snapshot.
+    setLegacyRange((previous) => {
+      if (!previous) return previous;
+      if (previous.controller !== controller || previous.selection !== selectionSignature) return null;
+      const available = new Set(serverEvents.map(getCalendarEventKey));
+      const excluded = new Set([...previous.excluded].filter((key) => available.has(key)));
+      return excluded.size === previous.excluded.size ? previous : { ...previous, excluded };
+    });
+  }, [controller, selectionSignature, serverEvents]);
   const [loadingDay, setLoadingDay] = useState<string | null>(null);
   const dayLoadRef = useRef<object | null>(null);
   const [loadedDay, setLoadedDay] = useState<string | null>(null);
@@ -378,17 +398,50 @@ export function CalendarPane(props: CalendarPaneProps) {
     }
   }, [selectedRsvpStatuses]);
 
+  const displayRange = useMemo(() => {
+    const window = getCandidateWindow(now);
+    const start = new Date(window.start).getTime();
+    const cap = new Date(window.end).getTime();
+    const candidateKeys = rangeMetadata ? new Set(rangeMetadata.candidateEvents.map(getCalendarEventKey)) : null;
+    const candidates = events.filter((event) => candidateKeys
+      ? candidateKeys.has(getCalendarEventKey(event))
+      : !activeLegacyRange?.excluded.has(getCalendarEventKey(event)) && overlapsEventWindow(event, start, cap));
+    const end = getFutureHorizon(candidates, selectedRsvpStatuses, now).endExclusive.getTime();
+    const automaticKeys = new Set(candidates.map(getCalendarEventKey));
+    const requestedDays = (rangeMetadata?.loadedDateKeys ?? activeLegacyRange?.dates ?? []).map((key) => {
+      const [year, month, day] = key.split('-').map(Number);
+      return [new Date(year, month - 1, day).getTime(), new Date(year, month - 1, day + 1).getTime()];
+    });
+    const seen = new Set<string>();
+    const displayedEvents = events.filter((event) => {
+      const key = getCalendarEventKey(event);
+      const automatic = automaticKeys.has(key) && overlapsEventWindow(event, start, end);
+      const manual = requestedDays.some(([dayStart, dayEnd]) => overlapsEventWindow(event, dayStart, dayEnd));
+      if (seen.has(key) || (!automatic && !manual)) return false;
+      seen.add(key);
+      return true;
+    });
+    return { displayedEvents, startDateKey: toIsoDate(new Date(start)), endDateKey: toIsoDate(new Date(end - 1)) };
+  }, [events, rangeMetadata, activeLegacyRange, selectedRsvpStatuses, now]);
+  const { displayedEvents } = displayRange;
+  // Count the same display union before RSVP filtering; detail-only exemptions never contribute.
   const unacceptedCount = useMemo(
-    () => events.filter((event) => event.selfResponseStatus === 'needsAction').length,
-    [events]
+    () => displayedEvents.filter((event) => event.selfResponseStatus === 'needsAction').length,
+    [displayedEvents],
   );
 
   const filteredEvents = useMemo(
     () => {
-      const visible = new Set(filterByRsvp(events, selectedRsvpStatuses));
-      return events.filter((e) => visible.has(e) || getCalendarEventKey(e) === detailKey);
+      const visible = new Set(filterByRsvp(displayedEvents, selectedRsvpStatuses));
+      const seen = new Set<string>();
+      return events.filter((e) => {
+        const key = getCalendarEventKey(e);
+        if (seen.has(key) || (!visible.has(e) && key !== detailKey)) return false;
+        seen.add(key);
+        return true;
+      });
     },
-    [events, selectedRsvpStatuses, detailKey]
+    [events, displayedEvents, selectedRsvpStatuses, detailKey]
   );
 
   const calendarsByKey = useMemo(() => {
@@ -408,6 +461,8 @@ export function CalendarPane(props: CalendarPaneProps) {
     return ids;
   }, [filteredEvents, now]);
   const nextUpcomingEvent = findNextUpcomingEvent(filteredEvents, now);
+  const dayGroups = groupByDay(filteredEvents, todayIso);
+  const displayedGroupSignature = dayGroups.map((group) => `${group.dateKey}:${group.events.map(getCalendarEventKey).join(',')}`).join('|');
   const selectedEventKey = currentEventKeys.values().next().value ??
     (nextUpcomingEvent ? getCalendarEventKey(nextUpcomingEvent) : undefined);
 
@@ -425,7 +480,7 @@ export function CalendarPane(props: CalendarPaneProps) {
     anchorSnapshotRef.current = anchor === undefined ? null : { anchor, offsets };
   }
 
-  // Keep the visible date stable when RSVP filtering adds/removes day groups above the viewport.
+  // Keep the visible date stable when filtering or asynchronous publications change groups.
   useEffect(() => {
     const scrollEl = scrollRef.current;
     if (!scrollEl) return;
@@ -455,14 +510,13 @@ export function CalendarPane(props: CalendarPaneProps) {
     }
     captureAnchorSnapshot();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedRsvpStatuses]);
+  }, [displayedGroupSignature]);
 
   function handleToggle(status: RsvpStatus) {
     const selection = nextRsvpSelection(selectedRsvpStatuses, status, savedRsvpRef.current);
     savedRsvpRef.current = selection.saved;
     props.onRsvpStatusesChange(selection.next);
   }
-  const dayGroups = groupByDay(filteredEvents, todayIso);
   const eventDays = new Set(dayGroups.filter((group) => group.events.length > 0).map((group) => group.dateKey));
 
   useLayoutEffect(() => {
@@ -474,12 +528,12 @@ export function CalendarPane(props: CalendarPaneProps) {
   }, [loadedDay, eventDays]);
 
   function selectDay(dateKey: string) {
-    const today = new Date();
-    const min = toIsoDate(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 30));
-    const max = toIsoDate(new Date(today.getFullYear(), today.getMonth(), today.getDate() + 30));
+    const min = displayRange.startDateKey;
+    const max = displayRange.endDateKey;
     if (!eventDays.has(dateKey) && (dateKey < min || dateKey > max) && typeof controller.loadDay === 'function') {
       if (dayLoadRef.current) return;
       const request = {};
+      const preRequestKeys = new Set(controller.getEvents().map(getCalendarEventKey));
       dayLoadRef.current = request;
       setLoadingDay(dateKey);
       const finish = (ok: boolean) => {
@@ -487,6 +541,23 @@ export function CalendarPane(props: CalendarPaneProps) {
         dayLoadRef.current = null;
         setLoadingDay(null);
         if (ok) {
+          if (!rangeMetadata) {
+            const [year, month, day] = dateKey.split('-').map(Number);
+            const start = new Date(year, month - 1, day).getTime();
+            const end = new Date(year, month - 1, day + 1).getTime();
+            const availableEvents = controller.getEvents();
+            setLegacyRange((previous) => {
+              const sameSelection = previous?.controller === controller && previous.selection === selectionSignature;
+              const excluded = new Set(sameSelection ? previous.excluded : []);
+              for (const event of availableEvents) {
+                const key = getCalendarEventKey(event);
+                if (!preRequestKeys.has(key) && overlapsEventWindow(event, start, end)) excluded.add(key);
+              }
+              const hasEvents = availableEvents.some((event) => overlapsEventWindow(event, start, end));
+              return { controller, selection: selectionSignature,
+                dates: [...new Set([...(sameSelection ? previous.dates : []), ...(hasEvents ? [dateKey] : [])])], excluded };
+            });
+          }
           // Re-read controller truth even when legacy subscriptions do not emit.
           setVersion((v) => v + 1);
           setLoadedDay(dateKey);
@@ -576,42 +647,24 @@ export function CalendarPane(props: CalendarPaneProps) {
   }, [events, todayIso]);
 
   useEffect(() => {
-    let timeoutId: ReturnType<typeof setTimeout> | undefined;
-
-    function scheduleNext() {
-      const nowMs = Date.now();
-      let nextBoundaryMs = Infinity;
-      for (const event of filteredEvents) {
-        if (event.isAllDay) continue;
-        const startMs = event.start.dateTime ? new Date(event.start.dateTime).getTime() : NaN;
-        const endMs = event.end.dateTime ? new Date(event.end.dateTime).getTime() : NaN;
-        if (!Number.isNaN(startMs) && startMs > nowMs && startMs < nextBoundaryMs) {
-          nextBoundaryMs = startMs;
-        }
-        if (!Number.isNaN(endMs) && endMs > nowMs && endMs < nextBoundaryMs) {
-          nextBoundaryMs = endMs;
-        }
-      }
-      if (nextBoundaryMs !== Infinity) {
-        timeoutId = setTimeout(() => {
-          setNow(new Date());
-          setTimeout(() => {
-            if (idleRecenteredRef.current) {
-              recenterRef.current('smooth');
-            }
-          }, 0);
-          scheduleNext();
-        }, nextBoundaryMs - nowMs);
+    const clock = new Date();
+    const nowMs = clock.getTime();
+    let nextBoundaryMs = new Date(clock.getFullYear(), clock.getMonth(), clock.getDate() + 1).getTime();
+    // Include hidden candidates: their ends can change which occurrence is the 100th.
+    for (const event of events) {
+      const bounds = getEventBounds(event);
+      if (!bounds) continue;
+      for (const boundary of [bounds.start, bounds.end]) {
+        if (boundary > nowMs) nextBoundaryMs = Math.min(nextBoundaryMs, boundary);
       }
     }
+    const timeoutId = setTimeout(() => setNow(new Date()), Math.max(1, Math.min(2147483647, nextBoundaryMs - nowMs)));
+    return () => clearTimeout(timeoutId);
+  }, [events, now]);
 
-    setNow(new Date());
-    scheduleNext();
-
-    return () => {
-      if (timeoutId !== undefined) clearTimeout(timeoutId);
-    };
-  }, [filteredEvents]);
+  useLayoutEffect(() => {
+    if (idleRecenteredRef.current) recenterRef.current('smooth');
+  }, [now]);
 
   useEffect(() => {
     const chipsEl = chipsRef.current;
@@ -706,7 +759,7 @@ export function CalendarPane(props: CalendarPaneProps) {
   const error = hasErrorWithoutEvents || (ctrlState.error && filteredEvents.length === 0);
   const loading = ctrlState.loading && filteredEvents.length === 0;
 
-  const emptyStateText = 'No matching events in the next 30 days';
+  const emptyStateText = 'No matching events in the displayed date range';
 
   const showCalendarSelector = calendarSources.length > 0;
 
@@ -750,7 +803,8 @@ export function CalendarPane(props: CalendarPaneProps) {
         )}
       </div>
 
-      <WeekStrip today={new Date()} selected={selectedDay} eventDays={eventDays} loading={ctrlState.loading} loadingDay={loadingDay} onSelect={selectDay} />
+      <WeekStrip today={now} selected={selectedDay} eventDays={eventDays} loading={ctrlState.loading} loadingDay={loadingDay}
+        displayStartDateKey={displayRange.startDateKey} displayEndDateKey={displayRange.endDateKey} onSelect={selectDay} />
 
       {needsScopeSources.map((s) => (
         <div key={s.id}>{props.sourceNotice?.(s)}</div>

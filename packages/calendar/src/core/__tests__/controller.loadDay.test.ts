@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCalendarController } from '../controller.js';
 import type { CalendarEvent } from '../types.js';
 
@@ -33,20 +33,21 @@ function setup(ids = ['a'], events: CalendarEvent[] = [], selectedIds = ['primar
   return { controller, storage, getToken, fetchMock, row };
 }
 
-afterEach(() => { vi.unstubAllGlobals(); });
+beforeEach(() => vi.stubEnv('TZ', 'UTC'));
+afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
 describe('controller.loadDay', () => {
   it('adds out-of-window events and notifies subscribers', async () => {
     const { controller, fetchMock } = setup();
     fetchMock.mockImplementation(async () => response({ items: [{
-      ...raw(), start: { dateTime: '2026-09-01T10:00:00Z' }, end: { dateTime: '2026-09-01T11:00:00Z' },
+      ...raw(), start: { dateTime: '2027-09-01T10:00:00Z' }, end: { dateTime: '2027-09-01T11:00:00Z' },
     }] }));
     const listener = vi.fn();
     controller.subscribe(listener);
-    await controller.loadDay('2026-09-01');
+    await controller.loadDay('2027-09-01');
     expect(controller.getEvents().map((e) => e.id)).toEqual(['extra']);
     expect(listener).toHaveBeenCalled();
-    await controller.loadDay('2026-09-01');
+    await controller.loadDay('2027-09-01');
     expect(controller.getEvents()).toHaveLength(1);
   });
 
@@ -58,6 +59,10 @@ describe('controller.loadDay', () => {
       'a/primary/extra', 'a/team/extra', 'b/primary/extra', 'b/team/extra',
     ]);
     expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(controller.getEventRangeMetadata?.()?.candidateEvents.map((e) => `${e.sourceId}/${e.calendarId}/${e.id}`)).toEqual([
+      'a/primary/extra', 'b/primary/extra',
+    ]);
+    expect(controller.getEventRangeMetadata?.()?.loadedDateKeys).toEqual(['2026-06-01']);
   });
 
   it.each([
@@ -89,11 +94,19 @@ describe('controller.loadDay', () => {
     expect(storage.put).not.toHaveBeenCalled();
     expect(await storage.get()).toEqual(before);
     expect(controller.getState().lastSyncAt).toBe(123);
-    fetchMock.mockImplementation(async () => response({ items: [] }));
+    fetchMock.mockImplementation(async (url) => {
+      const u = new URL(url);
+      if (u.pathname.endsWith('/calendarList')) return response({ items: [{ id: 'primary', primary: true }] });
+      return response({ items: [], nextSyncToken: 'year-token' });
+    });
     await controller.refresh();
     expect(controller.getEvents()).toEqual([]);
     const persisted = storage.put.mock.calls as unknown as [string, { syncState: string }][];
-    expect(JSON.parse(persisted[0][1].syncState).tokens).toEqual({ primary: 'saved-token' });
+    expect(JSON.parse(persisted[0][1].syncState).tokens).toEqual({ primary: 'year-token' });
+    const candidateRequest = new URL(fetchMock.mock.calls.at(-1)![0]);
+    expect(candidateRequest.searchParams.has('syncToken')).toBe(false); // legacy cache has no year coverage
+    expect(candidateRequest.searchParams.get('timeMin')).toBe('2026-05-02T12:00:00Z');
+    expect(candidateRequest.searchParams.get('timeMax')).toBe('2027-06-02T00:00:00Z');
   });
 
   it('resolves token adapter failures and allows a later call', async () => {
@@ -113,6 +126,22 @@ describe('controller.loadDay', () => {
     });
     await expect(controller.loadDay('2026-06-01')).resolves.toBeUndefined();
     expect(controller.getEvents().map((e) => e.sourceId)).toEqual(['b']);
+    fetchMock.mockImplementation(async () => response({ items: [raw()] }));
+    await controller.loadDay('2026-06-01');
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(controller.getEvents().map((e) => e.sourceId).sort()).toEqual(['a', 'b']);
+  });
+
+  it('keeps the successful source when another token fails and retries with a new request', async () => {
+    const { controller, getToken, fetchMock } = setup(['a', 'b']);
+    getToken.mockImplementation(async (id) => { if (id === 'a') throw new Error('token unavailable'); return id; });
+    await controller.loadDay('2026-06-01');
+    expect(controller.getEvents().map((e) => e.sourceId)).toEqual(['b']);
+    expect(controller.getEventRangeMetadata?.()?.loadedDateKeys).toEqual(['2026-06-01']);
+    getToken.mockImplementation(async (id) => id);
+    await controller.loadDay('2026-06-01');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(controller.getEvents().map((e) => e.sourceId).sort()).toEqual(['a', 'b']);
   });
 
   it('resolves fetch failure without extras', async () => {
@@ -120,6 +149,7 @@ describe('controller.loadDay', () => {
     fetchMock.mockRejectedValueOnce(new Error('offline'));
     await expect(controller.loadDay('2026-06-01')).resolves.toBeUndefined();
     expect(controller.getEvents()).toEqual([]);
+    expect(controller.getEventRangeMetadata?.()?.loadedDateKeys).toEqual([]);
   });
 
   it.each([false, true])('ignores concurrent calls and releases the guard after failure=%s', async (fail) => {
@@ -136,7 +166,14 @@ describe('controller.loadDay', () => {
     settle();
     await first;
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(controller.getEvents().map((e) => e.id)).toEqual(fail ? [] : ['extra']);
+    expect(controller.getEventRangeMetadata?.()?.loadedDateKeys).toEqual(fail ? [] : ['2026-06-01']);
+    fetchMock.mockImplementationOnce(async () => response({ items: [{
+      ...raw('later'), start: { dateTime: '2026-06-03T10:00:00Z' }, end: { dateTime: '2026-06-03T11:00:00Z' },
+    }] }));
     await controller.loadDay('2026-06-03');
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(controller.getEvents().map((e) => e.id)).toEqual(fail ? ['later'] : ['extra', 'later']);
+    expect(controller.getEventRangeMetadata?.()?.loadedDateKeys).toEqual(fail ? ['2026-06-03'] : ['2026-06-01', '2026-06-03']);
   });
 });

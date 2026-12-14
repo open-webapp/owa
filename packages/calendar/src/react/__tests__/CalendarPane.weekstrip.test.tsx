@@ -3,13 +3,14 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CalendarPane, type CalendarPaneProps } from '../CalendarPane.js';
 import { WeekStrip } from '../WeekStrip.js';
+import { addDays } from '../weekstripDates.js';
 
 const today = new Date(2026, 10, 18, 12);
 const scroll = vi.fn();
 function event(day: string, status = 'accepted') {
   return {
     id: day, sourceId: 'source', calendarId: 'calendar', summary: `Event ${day}`,
-    start: { date: day }, end: { date: day }, isAllDay: true, selfResponseStatus: status, organizer: {},
+    start: { date: day }, end: { date: addDays(day, 1) }, isAllDay: true, selfResponseStatus: status, organizer: {},
   };
 }
 function pane(events: ReturnType<typeof event>[] = [], statuses = new Set(['accepted'])) {
@@ -115,5 +116,16 @@ describe('collapsed week strip', () => {
     expect(() => fireEvent.click(screen.getByRole('button', { name: 'Scroll to today' }))).not.toThrow();
     expect(() => fireEvent.click(day('2026-11-19'))).not.toThrow();
     expect(scroll).not.toHaveBeenCalled();
+  });
+
+  it('uses supplied inclusive display bounds and keeps explicit event dates undimmed', () => {
+    render(<WeekStrip today={today} selected="2026-11-18" eventDays={new Set(['2026-12-21'])} loading={false}
+      displayStartDateKey="2026-11-16" displayEndDateKey="2026-12-20" onSelect={vi.fn()} />);
+    expect(day('2026-11-15')).toHaveAttribute('data-outside-window', 'true');
+    expect(day('2026-11-16')).toHaveAttribute('data-outside-window', 'false');
+    fireEvent.click(strip().getByRole('button', { name: 'Toggle calendar weeks' }));
+    expect(day('2026-12-20')).toHaveAttribute('data-outside-window', 'false');
+    expect(day('2026-12-21')).toHaveAttribute('data-outside-window', 'false');
+    expect(day('2026-12-22')).toHaveAttribute('data-outside-window', 'true');
   });
 });

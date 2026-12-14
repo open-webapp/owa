@@ -37,7 +37,8 @@ describe('CalendarPane status UI', () => {
   it('shows loading text when controller is loading with no events', () => {
     const controller = createFakeController({ sources: [SOURCE], state: { loading: true } });
     render(<CalendarPane {...paneProps({ sources: [SOURCE], controller })} />);
-    expect(screen.getByText(/loading/i)).toBeInTheDocument();
+    expect(screen.getByText('Loading calendar…', { exact: true })).toBeInTheDocument();
+    expect(screen.queryByText('No matching events in the displayed date range')).not.toBeInTheDocument();
     expect(screen.queryByText("Couldn't load calendar events. Try again shortly.")).toBeNull();
   });
 
@@ -45,6 +46,8 @@ describe('CalendarPane status UI', () => {
     const controller = createFakeController({ sources: [SOURCE], state: { error: true } });
     render(<CalendarPane {...paneProps({ sources: [SOURCE], controller })} />);
     expect(screen.getByText("Couldn't load calendar events. Try again shortly.")).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't load calendar events. Try again shortly.");
+    expect(screen.queryByText('No matching events in the displayed date range')).not.toBeInTheDocument();
     expect(document.querySelector('.calendar-day-groups')).toBeNull();
   });
 
@@ -62,7 +65,8 @@ describe('CalendarPane status UI', () => {
   it('shows empty text when connected, idle and no events', () => {
     const controller = createFakeController({ sources: [SOURCE] });
     render(<CalendarPane {...paneProps({ sources: [SOURCE], controller })} />);
-    expect(screen.getByText('No matching events in the next 30 days')).toBeInTheDocument();
+    expect(screen.getByText('No matching events in the displayed date range', { exact: true })).toBeInTheDocument();
+    expect(screen.queryByText(/next 30 days/i)).not.toBeInTheDocument();
   });
 
   it('behaves as connected when no connected prop is given', () => {
